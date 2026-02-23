@@ -2,11 +2,34 @@ from fastapi import FastAPI, HTTPException, Depends, Body
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from typing import Annotated
-from .model import load_model, load_encoder
+from contextlib import asynccontextmanager
 import pandas as pd
 
-app = FastAPI()
+from .model import load_model, load_encoder
 
+
+ml_models = {}
+
+# ================================
+# Lifespan: executa ao iniciar e finalizar a app
+# ================================
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("🔄 Carregando modelos na inicialização...")
+
+    ml_models["encoder"] = load_encoder()
+    ml_models["model"] = load_model()
+
+    print("✅ Modelos carregados com sucesso.")
+
+    yield   # <-- Aqui o FastAPI inicia a aplicação
+
+
+app = FastAPI(lifespan=lifespan)
+
+# ================================
+# Autenticação
+# ================================
 bearer = HTTPBearer()
 
 def get_username_for_token(token):
@@ -14,16 +37,17 @@ def get_username_for_token(token):
         return "pedro1"
     return None
 
-
 async def validate_token(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
     token = credentials.credentials
-
     username = get_username_for_token(token)
     if not username:
         raise HTTPException(status_code=401, detail="Invalid token")
-
     return {"username": username}
 
+
+# ================================
+# Modelo Pydantic
+# ================================
 class Person(BaseModel):
     age: int
     job: str
@@ -34,9 +58,14 @@ class Person(BaseModel):
     duration: int
     campaign: int
 
+
+# ================================
+# Rotas
+# ================================
 @app.get("/")
 async def root():
-    return "Model API is alive!"
+    return {"message": "Model API is alive!"}
+
 
 @app.post("/predict")
 async def predict(
@@ -59,13 +88,16 @@ async def predict(
     ],
     user=Depends(validate_token),
 ):
-    ohe = load_encoder()
-    model = load_model()
+    encoder = ml_models["encoder"]
+    model = ml_models["model"]
 
-    person_t = ohe.transform(pd.DataFrame([person.dict()]))
-    pred = model.predict(person_t)[0]
+    df_person = pd.DataFrame([person.model_dump()])
+    person_transformed = encoder.transform(df_person)
+
+    pred_raw = model.predict(person_transformed)[0]
+    pred = int(pred_raw)  # garante serialização
 
     return {
-        "prediction": str(pred),
-        "username": user["username"]
-        }
+        "prediction": pred,
+        "username": user["username"],
+    }
